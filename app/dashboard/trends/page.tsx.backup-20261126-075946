@@ -1,0 +1,299 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import {
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  ReferenceLine,
+} from "recharts";
+import { TrendingUp, ArrowLeft, Activity, Info, AlertTriangle } from "lucide-react";
+
+interface DataPoint {
+  date: string;
+  value: number;
+  rawValue: string;
+  status: string;
+  documentId: number;
+  documentTitle: string;
+}
+
+interface TestTrend {
+  testName: string;
+  unit: string;
+  dataPoints: DataPoint[];
+}
+
+export default function TrendsPage() {
+  const [trends, setTrends] = useState<TestTrend[]>([]);
+  const [selectedTestIndex, setSelectedTestIndex] = useState<number>(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    async function loadTrends() {
+      try {
+        setLoading(true);
+        setError("");
+        const res = await fetch("/api/trends");
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "Failed to load trends.");
+        }
+        setTrends(data.tests || []);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Something went wrong.");
+      } finally {
+        setLoading(false);
+      }
+    }
+    loadTrends();
+  }, []);
+
+  const activeTest = trends[selectedTestIndex] || null;
+
+  return (
+    <div className="space-y-6 max-w-none mx-auto">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <Link
+            href="/dashboard"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--cc-text-muted)] hover:text-[var(--cc-primary)] transition mb-2"
+          >
+            <ArrowLeft size={14} /> Back to Dashboard
+          </Link>
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--cc-text)] flex items-center gap-2">
+            <TrendingUp className="text-[var(--cc-primary)]" size={26} />
+            Health Trends Dashboard
+          </h1>
+          <p className="text-sm text-[var(--cc-text-muted)] mt-1">
+            Compare lab metrics across reports chronologically to track progress over time.
+          </p>
+        </div>
+      </div>
+
+      {loading && (
+        <div className="bg-[var(--cc-surface)] border border-[var(--cc-border)] rounded-2xl p-12 text-center text-sm text-[var(--cc-text-muted)]">
+          <div className="animate-spin rounded-full h-8 w-8 border-3 border-[var(--cc-primary)] border-t-transparent mx-auto mb-3" />
+          Aggregating laboratory metrics from your reports...
+        </div>
+      )}
+
+      {!loading && error && (
+        <div className="bg-[var(--cc-critical-bg)] border border-red-200 text-[var(--cc-critical)] rounded-2xl p-6 text-sm">
+          {error}
+        </div>
+      )}
+
+      {!loading && !error && trends.length === 0 && (
+        <div className="bg-[var(--cc-surface)] border border-dashed border-[var(--cc-border)] rounded-2xl p-12 text-center">
+          <Activity size={36} className="text-[var(--cc-text-muted)] mx-auto mb-3" />
+          <h3 className="font-semibold text-[var(--cc-text)]">No laboratory metrics detected yet</h3>
+          <p className="text-sm text-[var(--cc-text-muted)] mt-1 max-w-md mx-auto">
+            Upload and analyze medical reports containing blood tests or other lab results to view automated trend charts.
+          </p>
+          <Link
+            href="/"
+            className="inline-block mt-4 bg-[var(--cc-primary)] text-white text-xs font-semibold px-4 py-2.5 rounded-xl hover:bg-[var(--cc-primary-hover)] transition"
+          >
+            Upload a Medical Report
+          </Link>
+        </div>
+      )}
+
+      {!loading && !error && trends.length > 0 && activeTest && (
+        <div className="space-y-6">
+          {/* Test Selector Tabs */}
+          <div className="bg-[var(--cc-surface)] border border-[var(--cc-border)] rounded-2xl p-4">
+            <p className="text-xs font-semibold text-[var(--cc-text-muted)] uppercase tracking-wider mb-3">
+              Available Tests ({trends.length})
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {trends.map((t, idx) => (
+                <button
+                  key={t.testName}
+                  onClick={() => setSelectedTestIndex(idx)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-medium transition flex items-center gap-1.5 ${
+                    selectedTestIndex === idx
+                      ? "bg-[var(--cc-primary)] text-white shadow-sm"
+                      : "bg-[var(--cc-bg-secondary)] text-[var(--cc-text)] hover:bg-[var(--cc-primary-soft)]"
+                  }`}
+                >
+                  <span>{t.testName}</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                      selectedTestIndex === idx
+                        ? "bg-white/20 text-white"
+                        : "bg-black/5 text-[var(--cc-text-muted)]"
+                    }`}
+                  >
+                    {t.dataPoints.length}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Active Chart Card */}
+          <div className="bg-[var(--cc-surface)] border border-[var(--cc-border)] rounded-2xl p-6 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-6 pb-4 border-b border-[var(--cc-border)]">
+              <div>
+                <h2 className="text-xl font-bold text-[var(--cc-text)]">{activeTest.testName}</h2>
+                <p className="text-xs text-[var(--cc-text-muted)] mt-0.5">
+                  Measured in {activeTest.unit || "standard units"} across {activeTest.dataPoints.length} test reading(s)
+                </p>
+              </div>
+
+              {activeTest.dataPoints.length === 1 && (
+                <div className="flex items-center gap-1.5 text-xs bg-[var(--cc-warning-bg)] text-[var(--cc-warning)] px-3 py-1.5 rounded-full font-medium">
+                  <Info size={14} />
+                  <span>Single report reading. Upload future reports to view trend progression.</span>
+                </div>
+              )}
+            </div>
+
+            {/* Recharts Chart */}
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={activeTest.dataPoints.map((dp) => ({
+                    ...dp,
+                    formattedDate: new Date(dp.date).toLocaleDateString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                      year: "2-digit",
+                    }),
+                  }))}
+                  margin={{ top: 10, right: 20, left: -10, bottom: 0 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8e4" vertical={false} />
+                  <XAxis
+                    dataKey="formattedDate"
+                    stroke="#5c6e66"
+                    fontSize={11}
+                    tickLine={false}
+                    axisLine={{ stroke: "#e2e8e4" }}
+                  />
+                  <YAxis
+                    stroke="#5c6e66"
+                    fontSize={11}
+                    tickLine={false}
+                    axisLine={{ stroke: "#e2e8e4" }}
+                    domain={["auto", "auto"]}
+                  />
+                  <Tooltip
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null;
+                      const data = payload[0].payload as DataPoint & { formattedDate: string };
+                      return (
+                        <div className="bg-[var(--cc-surface)] border border-[var(--cc-border)] p-3 rounded-xl shadow-lg text-xs">
+                          <p className="font-semibold text-[var(--cc-text)]">{data.documentTitle}</p>
+                          <p className="text-[var(--cc-text-muted)]">{data.formattedDate}</p>
+                          <p className="text-base font-bold text-[var(--cc-primary)] mt-1">
+                            {data.rawValue}
+                          </p>
+                          <span
+                            className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
+                              data.status === "normal"
+                                ? "bg-green-100 text-green-700"
+                                : data.status === "critical"
+                                ? "bg-red-100 text-red-700"
+                                : "bg-amber-100 text-amber-700"
+                            }`}
+                          >
+                            {data.status}
+                          </span>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="value"
+                    stroke="var(--cc-primary)"
+                    strokeWidth={2.5}
+                    dot={{ fill: "var(--cc-primary)", r: 4 }}
+                    activeDot={{ r: 6, fill: "var(--cc-primary-hover)" }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+
+            {/* Readout Table */}
+            <div className="mt-8 pt-6 border-t border-[var(--cc-border)]">
+              <h3 className="text-xs font-semibold text-[var(--cc-text-muted)] uppercase tracking-wider mb-3">
+                Historical Readings Breakdown
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--cc-border)] text-[var(--cc-text-muted)]">
+                      <th className="py-2.5 font-semibold">Date</th>
+                      <th className="py-2.5 font-semibold">Report</th>
+                      <th className="py-2.5 font-semibold">Value</th>
+                      <th className="py-2.5 font-semibold">Status</th>
+                      <th className="py-2.5 font-semibold text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--cc-border)]">
+                    {activeTest.dataPoints.map((dp, i) => (
+                      <tr key={i} className="hover:bg-[var(--cc-bg-secondary)] transition">
+                        <td className="py-3 font-medium text-[var(--cc-text)]">
+                          {new Date(dp.date).toLocaleDateString(undefined, {
+                            year: "numeric",
+                            month: "short",
+                            day: "numeric",
+                          })}
+                        </td>
+                        <td className="py-3 text-[var(--cc-text-muted)] truncate max-w-xs">
+                          {dp.documentTitle}
+                        </td>
+                        <td className="py-3 font-bold text-[var(--cc-primary)]">{dp.rawValue}</td>
+                        <td className="py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
+                              dp.status === "normal"
+                                ? "bg-green-100 text-green-700"
+                                : dp.status === "critical"
+                                ? "bg-red-100 text-red-700"
+                                : "bg-amber-100 text-amber-700"
+                            }`}
+                          >
+                            {dp.status}
+                          </span>
+                        </td>
+                        <td className="py-3 text-right">
+                          <Link
+                            href={`/dashboard/reports/${dp.documentId}`}
+                            className="text-[var(--cc-primary)] hover:underline font-semibold"
+                          >
+                            View Report →
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Clinical Disclaimer */}
+          <div className="bg-[var(--cc-primary-soft)] border border-[var(--cc-border)] rounded-xl p-4 text-xs text-[var(--cc-text)] flex items-start gap-2.5">
+            <Info size={16} className="text-[var(--cc-primary)] shrink-0 mt-0.5" />
+            <p>
+              Trend lines show laboratory changes over time for informational tracking. Fluctuations may reflect
+              different laboratory references, hydration, or testing methodologies. Always review significant trends
+              with your physician before taking medical action.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

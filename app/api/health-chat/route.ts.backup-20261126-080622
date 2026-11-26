@@ -1,0 +1,230 @@
+import { NextResponse } from "next/server";
+import { GoogleGenAI } from "@google/genai";
+import prisma from "@/lib/prisma";
+import { requireSession, canAccessDocument } from "@/lib/auth";
+
+interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+function safeArray(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+
+  if (typeof value === "string") {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  return [];
+}
+
+export async function POST(request: Request) {
+  try {
+    const session = await requireSession();
+    if (session.error) return session.error;
+
+    let body: { message?: unknown; history?: unknown };
+
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { success: false, error: "Please send a valid message." },
+        { status: 400 }
+      );
+    }
+
+    const message =
+      typeof body.message === "string"
+        ? body.message.trim().slice(0, 2000)
+        : "";
+
+    if (!message) {
+      return NextResponse.json(
+        { success: false, error: "Please enter a question." },
+        { status: 400 }
+      );
+    }
+
+    const history: ChatTurn[] = Array.isArray(body.history)
+      ? body.history
+          .slice(-8)
+          .filter(
+            (turn): turn is ChatTurn =>
+              !!turn &&
+              typeof turn === "object" &&
+              ((turn as ChatTurn).role === "user" ||
+                (turn as ChatTurn).role === "assistant") &&
+              typeof (turn as ChatTurn).content === "string"
+          )
+          .map((turn) => ({
+            role: turn.role,
+            content: turn.content.slice(0, 1500),
+          }))
+      : [];
+
+    const allDocuments = await prisma.orm.Document.all();
+
+    const documents = allDocuments
+      .filter((doc) =>
+        canAccessDocument(doc.userId, session.userId)
+      )
+      .sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() -
+          new Date(a.createdAt).getTime()
+      )
+      .slice(0, 30);
+
+    if (documents.length === 0) {
+      return NextResponse.json({
+        success: true,
+        reply:
+          "I couldn't find any medical documents in this account yet. Upload and analyze a report first, then I can help explain its information.",
+        sources: [],
+      });
+    }
+
+    const documentIds = new Set(
+      documents.map((doc) => Number(doc.id))
+    );
+
+    const allAnalyses = await prisma.orm.AnalysisResult.all();
+
+    const analyses = allAnalyses
+      .filter((item) =>
+        documentIds.has(Number(item.documentId))
+      )
+      .sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() -
+          new Date(a.createdAt).getTime()
+      );
+
+    const latestAnalysis = new Map<
+      number,
+      (typeof analyses)[number]
+    >();
+
+    for (const analysis of analyses) {
+      const id = Number(analysis.documentId);
+      if (!latestAnalysis.has(id)) {
+        latestAnalysis.set(id, analysis);
+      }
+    }
+
+    const sources: Array<{
+      documentId: number;
+      title: string;
+      uploadedAt: string;
+      analyzed: boolean;
+    }> = [];
+
+    const records = documents.map((doc) => {
+      const analysis = latestAnalysis.get(Number(doc.id));
+      const uploadedAt = new Date(doc.createdAt)
+        .toISOString()
+        .slice(0, 10);
+
+      sources.push({
+        documentId: Number(doc.id),
+        title: doc.title,
+        uploadedAt,
+        analyzed: Boolean(analysis),
+      });
+
+      if (!analysis) {
+        return [
+          `DOCUMENT: ${doc.title}`,
+          `Upload date: ${uploadedAt}`,
+          "Analysis: Not available yet.",
+        ].join("\n");
+      }
+
+      return [
+        `DOCUMENT: ${doc.title} (ID: ${doc.id})`,
+        `Upload date: ${uploadedAt}`,
+        `Summary: ${String(analysis.summary || "").slice(0, 2500)}`,
+        `Lab metrics: ${JSON.stringify(safeArray(analysis.labMetrics)).slice(0, 3500)}`,
+        `Prescriptions: ${JSON.stringify(safeArray(analysis.prescriptions)).slice(0, 1800)}`,
+        `Safety alerts: ${JSON.stringify(safeArray(analysis.safetyAlerts)).slice(0, 1500)}`,
+        `Doctor questions: ${JSON.stringify(safeArray(analysis.doctorQuestions)).slice(0, 1000)}`,
+      ].join("\n");
+    });
+
+    const apiKey = process.env.GEMINI_API_KEY;
+
+    if (!apiKey) {
+      return NextResponse.json(
+        { success: false, error: "The AI service is not configured." },
+        { status: 500 }
+      );
+    }
+
+    const instructions = `
+You are Ask CareClarify, an educational health-information assistant.
+
+Use ONLY the account records provided below.
+
+STRICT RULES:
+1. Never diagnose or rule out a disease.
+2. Never invent medical values, dates, symptoms, medicines or history.
+3. If information is missing, say it is not available in the uploaded records.
+4. Distinguish document statements from your own plain-language explanations.
+5. Cite relevant facts using the exact report title and upload date.
+6. Do not compare conflicting values or different units as though they are equivalent.
+7. Never recommend starting, stopping or changing medication.
+8. Encourage users to discuss medical decisions with a qualified clinician.
+9. Do not claim AI-generated X-ray observations are a verified radiologist interpretation.
+10. Upload dates are not necessarily examination dates.
+11. Records may contain synthetic test data; do not assume they describe a real patient.
+12. For possible emergencies, advise urgent local medical care.
+
+ACCOUNT RECORDS:
+${records.join("\n\n---\n\n").slice(0, 18000)}
+`;
+
+    const conversation = [
+      instructions,
+      ...history.map(
+        (turn) =>
+          `${turn.role === "user" ? "User" : "CareClarify"}: ${turn.content}`
+      ),
+      `User: ${message}`,
+      "CareClarify:",
+    ].join("\n\n");
+
+    const ai = new GoogleGenAI({ apiKey });
+
+    const response = await ai.models.generateContent({
+      model: "gemini-3.8-flash",
+      contents: conversation,
+    });
+
+    const reply = response.text?.trim();
+
+    if (!reply) {
+      return NextResponse.json(
+        { success: false, error: "Unable to generate an answer. Please try again." },
+        { status: 502 }
+      );
+    }
+
+    return NextResponse.json(
+      { success: true, reply, sources },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  } catch (error) {
+    console.error("Health chat API error:", error);
+
+    return NextResponse.json(
+      { success: false, error: "Unable to answer right now. Please try again." },
+      { status: 500 }
+    );
+  }
+}

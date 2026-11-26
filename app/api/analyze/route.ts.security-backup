@@ -1,0 +1,310 @@
+import { NextResponse } from "next/server";
+import { GoogleGenAI } from "@google/genai";
+import prisma from "@/lib/prisma";
+import path from "path";
+import { promises as fs } from "fs";
+import { AnalysisResponseSchema } from "@/lib/schema";
+import { requireSession, canAccessDocument } from "@/lib/auth";
+
+export async function POST(request: Request) {
+  const startTime = Date.now();
+  const requestId = crypto.randomUUID();
+
+  try {
+    const sessionRes = await requireSession();
+    if (sessionRes.error) {
+      return sessionRes.error;
+    }
+    const currentUserId = sessionRes.userId;
+
+    const body = await request.json();
+    const { imageBase64, mimeType, documentId } = body;
+
+    if (!documentId && (!imageBase64 || typeof imageBase64 !== "string")) {
+      return NextResponse.json(
+        { success: false, error: "No valid document was provided." },
+        { status: 400 }
+      );
+    }
+
+    let finalMimeType = mimeType;
+    let finalBase64 = imageBase64;
+    let docType = "lab_report";
+
+    // Retrieve uploaded document
+    if (documentId) {
+      const numericDocumentId = Number(documentId);
+
+      if (!Number.isInteger(numericDocumentId) || numericDocumentId <= 0) {
+        return NextResponse.json(
+          { success: false, error: "Invalid document ID." },
+          { status: 400 }
+        );
+      }
+
+      const doc = await prisma.orm.Document
+        .where({ id: numericDocumentId })
+        .first();
+
+      if (!doc) {
+        return NextResponse.json(
+          { success: false, error: "Document not found." },
+          { status: 404 }
+        );
+      }
+
+      if (!canAccessDocument(doc.userId, currentUserId)) {
+        return NextResponse.json(
+          { success: false, error: "Unauthorized access to document." },
+          { status: 403 }
+        );
+      }
+
+      if (doc.extracted && typeof doc.extracted === "object" && "documentType" in doc.extracted) {
+        docType = (doc.extracted as { documentType: string }).documentType || "lab_report";
+      }
+
+      // Robust file path resolution: check uploads/ first, then public/uploads/
+      const cleanPath = doc.filePath.replace(/^\/+/, "").replace(/^public\//, "");
+      const possiblePaths = [
+        path.join(process.cwd(), "uploads", path.basename(cleanPath)),
+        path.join(process.cwd(), "public", cleanPath),
+        path.join(process.cwd(), "public", "uploads", path.basename(cleanPath)),
+      ];
+
+      let fileBuffer: Buffer | null = null;
+      for (const p of possiblePaths) {
+        try {
+          fileBuffer = await fs.readFile(p);
+          break;
+        } catch {
+          // continue checking
+        }
+      }
+
+      if (!fileBuffer) {
+        return NextResponse.json(
+          { success: false, error: "Document file could not be read on disk." },
+          { status: 404 }
+        );
+      }
+
+      finalBase64 = fileBuffer.toString("base64");
+      finalMimeType = doc.mimeType;
+    }
+
+    if (!finalBase64 || typeof finalBase64 !== "string") {
+      return NextResponse.json(
+        { success: false, error: "Invalid document data." },
+        { status: 400 }
+      );
+    }
+
+    const allowedTypes = [
+      "application/pdf",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+    ];
+
+    if (!allowedTypes.includes(finalMimeType)) {
+      return NextResponse.json(
+        { success: false, error: "Unsupported document format." },
+        { status: 400 }
+      );
+    }
+
+    if (finalBase64.length > 14_000_000) {
+      return NextResponse.json(
+        { success: false, error: "Document is too large." },
+        { status: 413 }
+      );
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json(
+        { success: false, error: "Gemini API key is missing." },
+        { status: 500 }
+      );
+    }
+
+    const ai = new GoogleGenAI({ apiKey });
+
+    const radiologyInstructions = docType === "radiology" ? `
+NOTE FOR RADIOLOGY / IMAGING REPORTS:
+- This is a written radiology/imaging examination report (e.g., X-ray, Ultrasound, CT, MRI).
+- Summarize the written findings and conclusion in simple, patient-friendly terms.
+- Explicitly state that this explains written clinical findings and is NOT an interpretation of raw medical images.
+- Put any measured dimensions or key observations into labMetrics if relevant, or explain them clearly in summary.
+` : "";
+
+    const prompt = `
+You are CareClarify, an AI medical document explanation assistant.
+Carefully analyze the uploaded medical document.
+${radiologyInstructions}
+
+IMPORTANT:
+Return ONLY valid JSON.
+Do not use Markdown code fences or extra text.
+Follow the exact JSON structure and field names below.
+
+REQUIRED RESPONSE STRUCTURE:
+{
+  "summary": "A simple explanation of the document in plain English.",
+  "labMetrics": [
+    {
+      "testName": "Hemoglobin",
+      "value": "13.8 g/dL",
+      "status": "normal",
+      "plainEnglishExplanation": "A simple explanation of this test result.",
+      "sourceReference": {
+        "pageNumber": 1,
+        "evidence": "Hemoglobin 13.8 g/dL"
+      }
+    }
+  ],
+  "prescriptions": [
+    {
+      "medicineName": "Medicine name exactly as printed",
+      "dosage": "Dosage exactly as printed",
+      "frequency": "Frequency exactly as printed",
+      "timing": {
+        "morning": false,
+        "afternoon": false,
+        "night": false
+      }
+    }
+  ],
+  "safetyAlerts": [
+    {
+      "alertType": "general",
+      "message": "Relevant medical safety alert or medication timing warning."
+    }
+  ],
+  "doctorQuestions": [
+    "A concise, practical question the patient can ask their doctor."
+  ],
+  "regionalAudioText": {
+    "en": "Concise conversational explanation in simple English.",
+    "kn": "ಸರಳ ಕನ್ನಡದಲ್ಲಿ ವಿವರಣೆ (Simple explanation in Kannada).",
+    "hi": "सरल हिंदी में मुख्य रिपोर्ट विवरण (Simple explanation in Hindi).",
+    "ta": "எளிய தமிழில் அறிக்கை விளக்கம் (Simple explanation in Tamil).",
+    "te": "సులభమైన తెలుగులో నివేదిక సారాంశం (Simple explanation in Telugu)."
+  }
+}
+
+STRICT FIELD RULES:
+1. Every labMetrics item MUST contain: testName, value, status ("normal" | "warning" | "critical"), plainEnglishExplanation, and sourceReference.
+2. Every sourceReference MUST contain:
+   - pageNumber: positive integer or null (never guess).
+   - evidence: exact short excerpt from the report.
+3. Every prescription MUST contain: medicineName, dosage, frequency, timing ({ morning, afternoon, night }). Never guess dosages.
+4. safetyAlerts: Include only genuine medical cautions, drug interactions, or timing conflicts.
+5. regionalAudioText: MUST be an object with keys "en", "kn", "hi", "ta", "te". Provide faithful, helpful, non-jargon summaries in each language.
+6. If document is non-medical, return:
+{
+  "summary": "Non-medical document",
+  "labMetrics": [],
+  "prescriptions": [],
+  "safetyAlerts": [],
+  "doctorQuestions": [],
+  "regionalAudioText": { "en": "This does not appear to be a medical report.", "kn": "", "hi": "", "ta": "", "te": "" }
+}
+`;
+
+    const contents = [
+      {
+        inlineData: {
+          data: finalBase64,
+          mimeType: finalMimeType,
+        },
+      },
+      {
+        text: prompt,
+      },
+    ];
+
+    let response;
+    let lastError: unknown;
+
+    const models = [
+      "gemini-3.5-flash-lite",
+      "gemini-3.5-flash",
+      "gemini-3.8-flash",
+    ];
+
+    for (const model of models) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          response = await ai.models.generateContent({
+            model,
+            contents,
+            config: {
+              responseMimeType: "application/json",
+            },
+          });
+          break;
+        } catch (error: unknown) {
+          lastError = error;
+          const status =
+            typeof error === "object" && error !== null && "status" in error
+              ? (error as { status: number }).status
+              : undefined;
+
+          if (status !== 503 && status !== 429) {
+            throw error;
+          }
+          if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+          }
+        }
+      }
+      if (response) break;
+    }
+
+    if (!response || !response.text) {
+      throw lastError || new Error("Gemini returned an empty response.");
+    }
+
+    let parsedData;
+    try {
+      const json = JSON.parse(response.text);
+      parsedData = AnalysisResponseSchema.parse(json);
+    } catch (error) {
+      console.error(`[${requestId}] Validation error:`, error);
+      return NextResponse.json(
+        { success: false, error: "The AI response could not be validated. Please try again." },
+        { status: 502 }
+      );
+    }
+
+    // Save analysis in database
+    if (documentId) {
+      const regionalStored = typeof parsedData.regionalAudioText === "string"
+        ? parsedData.regionalAudioText
+        : JSON.stringify(parsedData.regionalAudioText);
+
+      await prisma.orm.AnalysisResult.create({
+        documentId: Number(documentId),
+        summary: parsedData.summary,
+        labMetrics: parsedData.labMetrics,
+        prescriptions: parsedData.prescriptions,
+        safetyAlerts: parsedData.safetyAlerts,
+        doctorQuestions: parsedData.doctorQuestions,
+        regionalAudioText: regionalStored,
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      analysis: parsedData,
+    });
+  } catch (error) {
+    console.error(`[${requestId}] Analysis error:`, error);
+    return NextResponse.json(
+      { success: false, error: "Analysis failed. Please try again." },
+      { status: 500 }
+    );
+  }
+}

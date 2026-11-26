@@ -4,16 +4,38 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build --webpack",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:guards": "node test-production-guards.mjs",
+    "test:xray-comparison": "node scripts/test-xray-comparison.mjs",
+    "test:trend-document-identity": "node scripts/test-trend-document-identity.mjs",
+    "test:report-completeness": "node scripts/test-report-completeness.mjs",
+    "verify:local-data": "node scripts/verify-local-data.mjs"
   },
   "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/ios": "^8.6.3",
+    "@google-cloud/vision": "^6.2.0",
+    "@google/genai": "^3.3.0",
+    "@prisma/client": "^7.10.1",
+    "@prisma/orm-sqlite": "^8.0.0-rc.24",
+    "@upstash/ratelimit": "^2.2.2",
+    "@upstash/redis": "^1.41.1",
+    "@vercel/blob": "^2.4.0",
+    "lucide-react": "^1.73.0",
     "next": "16.4.6",
+    "next-auth": "^4.24.15",
+    "prisma": "^8.0.0-rc.34",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "recharts": "^3.11.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.6.3",
+    "@tailwindcss/postcss": "^4.3.5",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",

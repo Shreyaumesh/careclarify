@@ -1,0 +1,59 @@
+import { NextResponse } from "next/server";
+import path from "path";
+import { promises as fs } from "fs";
+import { requireSession } from "@/lib/auth";
+
+export async function GET(
+  request: Request,
+  { params }: { params: Promise<{ filename: string }> }
+) {
+  try {
+    const sessionRes = await requireSession();
+    if (sessionRes.error) {
+      return sessionRes.error;
+    }
+
+    const { filename } = await params;
+
+    // Sanitize filename against directory traversal
+    const safeFilename = path.basename(filename);
+    if (!safeFilename || safeFilename === "." || safeFilename === "..") {
+      return NextResponse.json({ error: "Invalid filename." }, { status: 400 });
+    }
+
+    // Try reading from uploads/ first, then fall back to public/uploads/
+    const uploadsPath = path.join(process.cwd(), "uploads", safeFilename);
+    const publicUploadsPath = path.join(process.cwd(), "public", "uploads", safeFilename);
+
+    let fileBuffer: Buffer | null = null;
+
+    try {
+      fileBuffer = await fs.readFile(uploadsPath);
+    } catch {
+      try {
+        fileBuffer = await fs.readFile(publicUploadsPath);
+      } catch {
+        return NextResponse.json({ error: "File not found." }, { status: 404 });
+      }
+    }
+
+    const ext = path.extname(safeFilename).toLowerCase();
+    let contentType = "application/octet-stream";
+    if (ext === ".pdf") contentType = "application/pdf";
+    else if (ext === ".jpg" || ext === ".jpeg") contentType = "image/jpeg";
+    else if (ext === ".png") contentType = "image/png";
+    else if (ext === ".webp") contentType = "image/webp";
+
+    return new NextResponse(new Uint8Array(fileBuffer), {
+      status: 200,
+      headers: {
+        "Content-Type": contentType,
+        "Content-Disposition": `inline; filename="${safeFilename}"`,
+        "Cache-Control": "private, max-age=3600",
+      },
+    });
+  } catch (error) {
+    console.error("File serving error:", error);
+    return NextResponse.json({ error: "Failed to load document." }, { status: 500 });
+  }
+}

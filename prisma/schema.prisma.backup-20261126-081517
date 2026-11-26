@@ -1,0 +1,36 @@
+// use prisma-8
+
+
+
+
+model User {
+  id        Int       @id @default(autoincrement())
+  email     String    @unique
+  name      String?
+  documents Document[]
+}
+
+model Document {
+  id        Int      @id @default(autoincrement())
+  userId    Int?
+  user      User?    @relation(fields: [userId], references: [id])
+  title     String
+  filePath  String
+  mimeType  String
+  createdAt DateTime @default(now())
+  // placeholder for extracted data
+  extracted Json?
+}
+
+model AnalysisResult {
+  id                Int      @id @default(autoincrement())
+  documentId        Int
+  document          Document @relation(fields: [documentId], references: [id])
+  summary           String
+  labMetrics        Json
+  prescriptions     Json
+  safetyAlerts      Json
+  doctorQuestions   Json
+  regionalAudioText String
+  createdAt         DateTime @default(now())
+}

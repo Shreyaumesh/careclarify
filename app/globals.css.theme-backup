@@ -1,0 +1,58 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&family=Noto+Sans+Kannada:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Noto+Sans+Tamil:wght@400;500;600;700&family=Noto+Sans+Telugu:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+:root {
+  --cc-bg: #FAFAF8;
+  --cc-bg-secondary: #F0F5F3;
+  --cc-surface: #FFFFFF;
+  --cc-border: #E2E8E4;
+  --cc-border-focus: #1B6B5A;
+  --cc-text: #1A2E28;
+  --cc-text-muted: #5C6E66;
+  --cc-text-faint: #8A9A92;
+  --cc-primary: #1B6B5A;
+  --cc-primary-hover: #15584A;
+  --cc-primary-soft: #E8F5F0;
+  --cc-primary-muted: #D1EDE5;
+  --cc-success: #16A34A;
+  --cc-success-bg: #F0FDF4;
+  --cc-warning: #D97706;
+  --cc-warning-bg: #FFFBEB;
+  --cc-critical: #DC2626;
+  --cc-critical-bg: #FEF2F2;
+  --cc-info: #2563EB;
+  --cc-info-bg: #EFF6FF;
+}
+
+body {
+  background-color: var(--cc-bg);
+  color: var(--cc-text);
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-regional-kn { font-family: 'Noto Sans Kannada', sans-serif; }
+.font-regional-hi { font-family: 'Noto Sans Devanagari', sans-serif; }
+.font-regional-ta { font-family: 'Noto Sans Tamil', sans-serif; }
+.font-regional-te { font-family: 'Noto Sans Telugu', sans-serif; }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: var(--cc-bg-secondary); }
+::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+@media print {
+  nav, header, .no-print { display: none !important; }
+  body { background: white !important; color: black !important; }
+  .print-summary { display: block !important; }
+}
+
+@keyframes skeleton-pulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 0.8; }
+}
+.skeleton {
+  animation: skeleton-pulse 1.5s ease-in-out infinite;
+  background: var(--cc-bg-secondary);
+  border-radius: 0.5rem;
+}

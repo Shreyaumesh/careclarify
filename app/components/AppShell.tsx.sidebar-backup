@@ -1,0 +1,140 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+  House,
+  FileText,
+  ScanLine,
+  TrendingUp,
+  UserRound,
+  HeartPulse,
+  Lightbulb,
+} from "lucide-react";
+import type { ReactNode } from "react";
+
+const navigation = [
+  { label: "Home", href: "/dashboard", icon: House },
+  { label: "Reports", href: "/dashboard/reports", icon: FileText },
+  { label: "Analyze", href: "/", icon: ScanLine },
+  { label: "Trends", href: "/dashboard/trends", icon: TrendingUp },
+  { label: "Insights", href: "/dashboard/insights", icon: Lightbulb },
+  { label: "Profile", href: "/dashboard/profile", icon: UserRound },
+];
+
+export default function AppShell({
+  children,
+}: {
+  children: ReactNode;
+}) {
+  const pathname = usePathname();
+
+  // If on login page, render children directly without dashboard shell
+  if (pathname === "/login") {
+    return <>{children}</>;
+  }
+
+  return (
+    <div className="min-h-screen bg-[var(--cc-bg)] text-[var(--cc-text)]">
+      {/* APP HEADER */}
+      <header className="sticky top-0 z-40 border-b border-[var(--cc-border)] bg-[var(--cc-surface)]/95 backdrop-blur">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6">
+          <Link href="/dashboard" className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--cc-primary)] text-white shadow-sm">
+              <HeartPulse size={22} />
+            </div>
+
+            <div>
+              <p className="text-base font-bold tracking-tight text-[var(--cc-text)]">
+                CareClarify
+              </p>
+              <p className="text-[10px] font-semibold text-[var(--cc-text-muted)] tracking-wider">
+                HEALTH COMPANION
+              </p>
+            </div>
+          </Link>
+
+          <div className="hidden items-center gap-2 rounded-full bg-[var(--cc-primary-soft)] px-3.5 py-1.5 text-xs font-semibold text-[var(--cc-primary)] sm:flex">
+            <span className="h-2 w-2 rounded-full bg-[var(--cc-primary)]" />
+            Evidence-Grounded Health AI
+          </div>
+
+          <Link
+            href="/dashboard/profile"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--cc-primary-soft)] text-xs font-bold text-[var(--cc-primary)] border border-[var(--cc-border)] hover:bg-[var(--cc-primary-muted)] transition"
+            title="Account & Family Profiles"
+          >
+            U
+          </Link>
+        </div>
+      </header>
+
+      {/* MAIN CONTENT */}
+      <main className="mx-auto min-h-[calc(100vh-64px)] w-full max-w-7xl px-4 pb-28 pt-5 sm:px-6 sm:pb-12 sm:pt-8">
+        {children}
+      </main>
+
+      {/* MOBILE BOTTOM NAVIGATION */}
+      <nav className="fixed inset-x-0 bottom-0 z-50 border-t border-[var(--cc-border)] bg-[var(--cc-surface)]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur sm:hidden">
+        <div className="mx-auto grid max-w-lg grid-cols-6">
+          {navigation.map((item) => {
+            const active =
+              item.href === "/"
+                ? pathname === "/"
+                : pathname === item.href ||
+                  pathname.startsWith(item.href + "/");
+
+            const Icon = item.icon;
+
+            return (
+              <Link
+                key={item.label}
+                href={item.href}
+                className={`relative flex min-h-[62px] flex-col items-center justify-center gap-1 text-[10px] font-medium transition ${
+                  active ? "text-[var(--cc-primary)] font-semibold" : "text-[var(--cc-text-muted)]"
+                }`}
+              >
+                <Icon
+                  size={20}
+                  strokeWidth={active ? 2.5 : 1.8}
+                />
+                <span>{item.label}</span>
+                {active && (
+                  <span className="absolute bottom-0 h-0.5 w-7 rounded-full bg-[var(--cc-primary)]" />
+                )}
+              </Link>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* DESKTOP NAVIGATION BAR */}
+      <div className="fixed bottom-0 left-0 right-0 z-40 hidden border-t border-[var(--cc-border)] bg-[var(--cc-surface)] sm:block">
+        <nav className="mx-auto flex max-w-3xl items-center justify-center gap-8 px-6 py-3">
+          {navigation.map((item) => {
+            const active =
+              item.href === "/"
+                ? pathname === "/"
+                : pathname === item.href ||
+                  pathname.startsWith(item.href + "/");
+
+            const Icon = item.icon;
+
+            return (
+              <Link
+                key={item.label}
+                href={item.href}
+                className={`flex items-center gap-2 text-sm font-medium transition ${
+                  active ? "text-[var(--cc-primary)] font-semibold" : "text-[var(--cc-text-muted)] hover:text-[var(--cc-text)]"
+                }`}
+              >
+                <Icon size={17} />
+                {item.label}
+              </Link>
+            );
+          })}
+        </nav>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,217 @@
+import { NextResponse } from "next/server";
+import { GoogleGenAI } from "@google/genai";
+import prisma from "@/lib/prisma";
+import { requireSession, canAccessDocument } from "@/lib/auth";
+
+export const maxDuration = 35;
+
+type InsightResult = {
+  insights: Array<{
+    title: string;
+    finding: string;
+    recommendation: string;
+    severity: "info" | "attention" | "concern";
+    relatedReports: number[];
+  }>;
+  reportCount: number;
+};
+
+const cache = new Map<
+  number,
+  { expiresAt: number; fingerprint: string; data: InsightResult }
+>();
+
+const CACHE_TTL = 5 * 60 * 1000;
+
+export async function GET() {
+  try {
+    const session = await requireSession();
+    if (session.error) return session.error;
+
+    const userId = session.userId;
+
+    const [allDocuments, allAnalyses] = await Promise.all([
+      prisma.orm.Document.all(),
+      prisma.orm.AnalysisResult.all(),
+    ]);
+
+    const documents = allDocuments.filter((doc) =>
+      canAccessDocument(doc.userId, userId)
+    );
+
+    const docMap = new Map(
+      documents.map((doc) => [Number(doc.id), doc])
+    );
+
+    const analyses = allAnalyses.filter((analysis) =>
+      docMap.has(Number(analysis.documentId))
+    );
+
+    const fingerprint = analyses
+      .map((a) => `${a.id}-${a.createdAt}`)
+      .sort()
+      .join("|");
+
+    const cached = cache.get(Number(userId));
+
+    if (
+      cached &&
+      cached.expiresAt > Date.now() &&
+      cached.fingerprint === fingerprint
+    ) {
+      return NextResponse.json(
+        { success: true, ...cached.data, cached: true },
+        { headers: { "Cache-Control": "private, no-store" } }
+      );
+    }
+
+    const reportCount = analyses.length;
+
+    if (reportCount < 2) {
+      return NextResponse.json({
+        success: true,
+        insights: [],
+        reportCount,
+        cached: false,
+        message: "At least two analyzed reports are needed.",
+      });
+    }
+
+    const latestAnalyses = [...analyses]
+      .sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() -
+          new Date(a.createdAt).getTime()
+      )
+      .slice(0, 12);
+
+    const reportSummaries = latestAnalyses.map((analysis) => {
+      const doc = docMap.get(Number(analysis.documentId));
+
+      return {
+        reportId: Number(analysis.documentId),
+        date: doc?.createdAt,
+        title: doc?.title,
+        summary: String(analysis.summary || "").slice(0, 1000),
+        labMetrics: analysis.labMetrics,
+        safetyAlerts: analysis.safetyAlerts,
+      };
+    });
+
+    const apiKey = process.env.GEMINI_API_KEY;
+
+    if (!apiKey) {
+      return NextResponse.json(
+        { success: false, error: "Gemini API key is not configured." },
+        { status: 500 }
+      );
+    }
+
+    const prompt = `
+You are CareClarify, an educational health information assistant.
+
+Analyze these ${reportSummaries.length} reports:
+
+${JSON.stringify(reportSummaries)}
+
+Return up to 4 useful cross-report observations as JSON:
+{
+  "insights": [
+    {
+      "title": "Short title",
+      "finding": "Evidence-based observation",
+      "severity": "info",
+      "relatedReports": [1, 2],
+      "recommendation": "Question to discuss with a doctor"
+    }
+  ]
+}
+
+Rules:
+- Compare only matching tests with compatible units.
+- Never diagnose or prescribe treatment.
+- Do not invent values, dates or report IDs.
+- Do not infer a trend from one measurement.
+- Explain uncertainty.
+- If evidence is insufficient, return an empty insights array.
+- Severity must be info, attention, or concern.
+- Return valid JSON only.
+`;
+
+    const ai = new GoogleGenAI({ apiKey });
+
+    const response = await Promise.race([
+      ai.models.generateContent({
+        model: "gemini-3.8-flash",
+        contents: prompt,
+        config: { responseMimeType: "application/json" },
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("Insights request timed out.")),
+          25000
+        )
+      ),
+    ]);
+
+    const parsed = JSON.parse(response.text || "{}");
+
+    if (!Array.isArray(parsed.insights)) {
+      throw new Error("Invalid insights response.");
+    }
+
+    const validSeverities = ["info", "attention", "concern"];
+
+    const insights = parsed.insights
+      .filter(
+        (item: any) =>
+          item &&
+          typeof item.title === "string" &&
+          typeof item.finding === "string" &&
+          typeof item.recommendation === "string"
+      )
+      .slice(0, 4)
+      .map((item: any) => ({
+        title: item.title.slice(0, 150),
+        finding: item.finding.slice(0, 1000),
+        recommendation: item.recommendation.slice(0, 500),
+        severity: validSeverities.includes(item.severity)
+          ? item.severity
+          : "info",
+        relatedReports: Array.isArray(item.relatedReports)
+          ? item.relatedReports
+              .map(Number)
+              .filter((id: number) => docMap.has(id))
+          : [],
+      }));
+
+    const result: InsightResult = {
+      insights,
+      reportCount,
+    };
+
+    cache.set(Number(userId), {
+      expiresAt: Date.now() + CACHE_TTL,
+      fingerprint,
+      data: result,
+    });
+
+    return NextResponse.json(
+      { success: true, ...result, cached: false },
+      { headers: { "Cache-Control": "private, no-store" } }
+    );
+  } catch (error) {
+    console.error("Insights API error:", error);
+
+    return NextResponse.json(
+      {
+        success: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unable to generate insights right now.",
+      },
+      { status: 502 }
+    );
+  }
+}

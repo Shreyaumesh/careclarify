@@ -1,0 +1,112 @@
+
+import type { NextAuthOptions } from "next-auth";
+import CredentialsProvider from "next-auth/providers/credentials";
+import { getServerSession } from "next-auth";
+import { NextResponse } from "next/server";
+import prisma from "@/lib/prisma";
+
+export const authOptions: NextAuthOptions = {
+  providers: [
+    CredentialsProvider({
+      name: "Credentials",
+      credentials: {
+        email: {
+          label: "Email",
+          type: "email",
+          placeholder: "you@example.com",
+        },
+        password: {
+          label: "Password",
+          type: "password",
+        },
+      },
+
+      async authorize(credentials) {
+        if (!credentials?.email) return null;
+
+        let user = await prisma.orm.User
+          .where({ email: credentials.email })
+          .first();
+
+        if (!user) {
+          user = await prisma.orm.User.create({
+            email: credentials.email,
+            name: credentials.email.split("@")[0],
+          });
+        }
+
+        return {
+          id: String(user.id),
+          email: user.email,
+          name: user.name,
+        };
+      },
+    }),
+  ],
+
+  session: {
+    strategy: "jwt",
+    maxAge: 30 * 24 * 60 * 60,
+  },
+
+  pages: {
+    signIn: "/login",
+  },
+
+  callbacks: {
+    async jwt({ token, user }) {
+      if (user) {
+        token.id = user.id;
+      }
+      return token;
+    },
+
+    async session({ session, token }) {
+      if (session.user) {
+        (session.user as typeof session.user & { id: string }).id =
+          token.id as string;
+      }
+      return session;
+    },
+  },
+
+  secret: process.env.NEXTAUTH_SECRET,
+};
+
+type SessionResult =
+  | { session: Awaited<ReturnType<typeof getServerSession>>; userId: number; error: null }
+  | { session: null; userId: null; error: NextResponse };
+
+/**
+ * Require an authenticated session. Returns the session and userId,
+ * or a 401 NextResponse if the user is not authenticated.
+ */
+export async function requireSession(): Promise<SessionResult> {
+  const session = await getServerSession(authOptions);
+
+  if (!session?.user) {
+    return {
+      session: null,
+      userId: null,
+      error: NextResponse.json(
+        { success: false, error: "Authentication required." },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const userId = Number((session.user as { id: string }).id);
+
+  return { session, userId, error: null };
+}
+
+/**
+ * Check whether a document belongs to the requesting user.
+ * Documents with userId = NULL are demo/legacy data accessible to any user.
+ */
+export function canAccessDocument(
+  documentUserId: number | null,
+  requestingUserId: number
+): boolean {
+  return documentUserId === null || documentUserId === requestingUserId;
+}

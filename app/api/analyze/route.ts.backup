@@ -1,0 +1,402 @@
+
+import { NextResponse } from "next/server";
+import { GoogleGenAI } from "@google/genai";
+import prisma from "@/lib/prisma";
+import path from "path";
+import { promises as fs } from "fs";
+import { AnalysisResponseSchema } from "@/lib/schema";
+
+export async function POST(request: Request) {
+  const startTime = Date.now();
+  const requestId = crypto.randomUUID();
+
+  console.log(`[${requestId}] Analysis request STARTED`);
+
+  try {
+    const body = await request.json();
+    const { imageBase64, mimeType, documentId } = body;
+
+    if (
+      !documentId &&
+      (!imageBase64 || typeof imageBase64 !== "string")
+    ) {
+      return NextResponse.json(
+        { success: false, error: "No valid document was provided." },
+        { status: 400 }
+      );
+    }
+
+    let finalMimeType = mimeType;
+    let finalBase64 = imageBase64;
+
+    // Retrieve uploaded document
+    if (documentId) {
+      const numericDocumentId = Number(documentId);
+
+      if (!Number.isInteger(numericDocumentId) || numericDocumentId <= 0) {
+        return NextResponse.json(
+          { success: false, error: "Invalid document ID." },
+          { status: 400 }
+        );
+      }
+
+      const doc = await prisma.orm.Document
+        .where({ id: numericDocumentId })
+        .first();
+
+      if (!doc) {
+        return NextResponse.json(
+          { success: false, error: "Document not found." },
+          { status: 404 }
+        );
+      }
+
+      const filePath = path.join(
+        process.cwd(),
+        "public",
+        doc.filePath.replace(/^\/+/, "")
+      );
+
+      const fileBuffer = await fs.readFile(filePath);
+
+      finalBase64 = fileBuffer.toString("base64");
+      finalMimeType = doc.mimeType;
+    }
+
+    if (!finalBase64 || typeof finalBase64 !== "string") {
+      return NextResponse.json(
+        { success: false, error: "Invalid document data." },
+        { status: 400 }
+      );
+    }
+
+    const allowedTypes = [
+      "application/pdf",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+    ];
+
+    if (!allowedTypes.includes(finalMimeType)) {
+      return NextResponse.json(
+        { success: false, error: "Unsupported document format." },
+        { status: 400 }
+      );
+    }
+
+    if (finalBase64.length > 14_000_000) {
+      return NextResponse.json(
+        { success: false, error: "Document is too large." },
+        { status: 413 }
+      );
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+
+    if (!apiKey) {
+      return NextResponse.json(
+        { success: false, error: "Gemini API key is missing." },
+        { status: 500 }
+      );
+    }
+
+    console.log(
+      `[${requestId}] Document received:`,
+      finalMimeType
+    );
+
+    const ai = new GoogleGenAI({ apiKey });
+
+    const prompt = `
+You are CareClarify, an AI medical document explanation assistant.
+
+Carefully analyze the uploaded medical document.
+
+IMPORTANT:
+Return ONLY valid JSON.
+Do not use Markdown or code fences.
+Follow the exact JSON structure and field names below.
+
+REQUIRED RESPONSE STRUCTURE:
+
+{
+  "summary": "A simple explanation of the document.",
+  "labMetrics": [
+    {
+      "testName": "Hemoglobin",
+      "value": "13.8 g/dL",
+      "status": "normal",
+      "plainEnglishExplanation": "A simple explanation of this test result.",
+      "sourceReference": {
+        "pageNumber": 1,
+        "evidence": "Hemoglobin 13.8 g/dL"
+      }
+    }
+  ],
+  "prescriptions": [
+    {
+      "medicineName": "Medicine name exactly as printed",
+      "dosage": "Dosage exactly as printed",
+      "frequency": "Frequency exactly as printed",
+      "timing": {
+        "morning": false,
+        "afternoon": false,
+        "night": false
+      }
+    }
+  ],
+  "safetyAlerts": [
+    {
+      "alertType": "general",
+      "message": "Relevant safety information."
+    }
+  ],
+  "doctorQuestions": [
+    "A useful question the patient can ask their doctor."
+  ],
+  "regionalAudioText": "A simple explanation in English and Kannada."
+}
+
+STRICT FIELD RULES:
+
+1. Every labMetrics item MUST contain:
+   - testName (string)
+   - value (string)
+   - status (normal, warning, or critical)
+   - plainEnglishExplanation (string)
+   - sourceReference (object)
+
+2. Every sourceReference MUST contain:
+   - pageNumber: a positive integer or null
+   - evidence: a string
+
+3. SOURCE REFERENCE ACCURACY:
+   - pageNumber must identify the actual page containing the result.
+   - Number PDF pages starting from page 1.
+   - For a single-page image, use page 1 only when it clearly represents one report page.
+   - If the page cannot be identified confidently, return null.
+   - Never guess or invent a page number.
+   - evidence must be a short, exact excerpt copied from the uploaded report.
+   - The excerpt should support the test name and its reported value.
+   - Do not use your own explanation as evidence.
+   - Do not invent, rewrite, or reconstruct missing text.
+   - If exact supporting text cannot be identified, return an empty string.
+   - Do not claim that evidence was verified if it is unclear or unreadable.
+
+4. Use the exact field names shown above.
+   Never replace testName with test, name, or parameter.
+   Never omit plainEnglishExplanation or sourceReference.
+
+5. Only include lab results that are actually readable.
+   Do not invent missing values.
+   If a result is unclear, do not guess it.
+   If no lab results are available, return an empty array.
+
+6. For status:
+   - normal: clearly within the reference range printed in the report.
+   - warning: outside the printed reference range, or cannot be classified because the range is missing.
+   - critical: only when the report explicitly marks the result as critical.
+   Explain uncertainty when the reference range is missing.
+
+7. Every prescription MUST contain:
+   medicineName, dosage, frequency, and timing.
+   timing MUST contain morning, afternoon, and night as booleans.
+   Only mark a time as true when the document explicitly supports it.
+   Never guess unclear medicine names or dosages.
+
+8. Every safetyAlerts item MUST contain:
+   alertType: conflict, timing, or general.
+   message: a string.
+
+9. If the document does not contain prescriptions,
+   return an empty prescriptions array.
+
+10. IMPORTANT SAFETY ALERT RULE:
+   - Only include genuine medical safety concerns in safetyAlerts.
+   - Do not include generic disclaimers, synthetic-report notices,
+     software-testing notices, or educational-purpose statements.
+   - Do not classify ordinary report information as a safety alert.
+   - If there are no genuine medical safety concerns,
+     return an empty safetyAlerts array.
+
+11. If there are no useful doctor questions,
+    return an empty doctorQuestions array.
+
+12. Never invent medical values, diagnoses, medicines,
+    reference ranges, or treatment recommendations.
+
+13. Do not recommend starting, stopping, or changing medication.
+
+14. Use simple language that an ordinary patient can understand.
+
+15. regionalAudioText should provide a simple explanation
+    in English and Kannada.
+
+16. If the uploaded document is not medical, return:
+
+{
+  "summary": "Non-medical document",
+  "labMetrics": [],
+  "prescriptions": [],
+  "safetyAlerts": [],
+  "doctorQuestions": [],
+  "regionalAudioText": ""
+}
+
+Return the JSON object only.
+`;
+
+    const contents = [
+      {
+        inlineData: {
+          data: finalBase64,
+          mimeType: finalMimeType,
+        },
+      },
+      {
+        text: prompt,
+      },
+    ];
+
+    let response;
+    let lastError: unknown;
+
+    const models = [
+      "gemini-3.5-flash-lite",
+      "gemini-3.8-flash",
+    ];
+
+    // Retry temporary Gemini errors and try fallback model
+    for (const model of models) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          console.log(
+            `[${requestId}] Trying ${model}, attempt ${attempt}`
+          );
+
+          const modelStartTime = Date.now();
+
+          response = await ai.models.generateContent({
+            model,
+            contents,
+            config: {
+              responseMimeType: "application/json",
+            },
+          });
+
+          console.log(
+            `[${requestId}] Success using ${model}. Model time:`,
+            ((Date.now() - modelStartTime) / 1000).toFixed(1),
+            "seconds"
+          );
+
+          break;
+        } catch (error: unknown) {
+          lastError = error;
+
+          const status =
+            typeof error === "object" &&
+            error !== null &&
+            "status" in error
+              ? (error as { status: number }).status
+              : undefined;
+
+          console.error(
+            `[${requestId}] ${model} failed:`,
+            status,
+            error
+          );
+
+          if (status !== 503 && status !== 429) {
+            throw error;
+          }
+
+          if (attempt < 2) {
+            const delay = attempt * 2000;
+
+            console.log(
+              `[${requestId}] Retrying in ${delay / 1000} seconds`
+            );
+
+            await new Promise((resolve) =>
+              setTimeout(resolve, delay)
+            );
+          }
+        }
+      }
+
+      if (response) break;
+    }
+
+    if (!response) {
+      throw lastError || new Error("All Gemini models failed.");
+    }
+
+    const resultText = response.text;
+
+    if (!resultText) {
+      throw new Error("Gemini returned an empty response.");
+    }
+
+    // Parse and validate Gemini response
+    let parsedData;
+
+    try {
+      const json = JSON.parse(resultText);
+
+      parsedData = AnalysisResponseSchema.parse(json);
+    } catch (error) {
+      console.error(
+        `[${requestId}] Gemini JSON validation failed:`,
+        error
+      );
+
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "The AI response could not be processed correctly. Please try again.",
+        },
+        { status: 502 }
+      );
+    }
+
+    // Save analysis in database
+    if (documentId) {
+      await prisma.orm.AnalysisResult.create({
+        documentId: Number(documentId),
+        summary: parsedData.summary,
+        labMetrics: parsedData.labMetrics,
+        prescriptions: parsedData.prescriptions,
+        safetyAlerts: parsedData.safetyAlerts,
+        doctorQuestions: parsedData.doctorQuestions,
+        regionalAudioText: parsedData.regionalAudioText,
+      });
+    }
+
+    console.log(
+      `[${requestId}] CareClarify API: Completed in`,
+      ((Date.now() - startTime) / 1000).toFixed(1),
+      "seconds"
+    );
+
+    return NextResponse.json({
+      success: true,
+      analysis: parsedData,
+    });
+
+  } catch (error) {
+    console.error(
+      `[${requestId}] CareClarify Analysis API Error:`,
+      error
+    );
+
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Analysis failed. Please try again.",
+      },
+      { status: 500 }
+    );
+  }
+}

@@ -1,0 +1,14 @@
+export { default } from "next-auth/middleware";
+
+export const config = {
+  matcher: [
+    "/dashboard/:path*",
+    "/api/documents/:path*",
+    "/api/analyze",
+    "/api/upload",
+    "/api/trends/:path*",
+    "/api/chat/:path*",
+    "/api/insights/:path*",
+    "/api/files/:path*",
+  ],
+};

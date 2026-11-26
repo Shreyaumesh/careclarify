@@ -1,0 +1,109 @@
+import { NextResponse } from "next/server";
+import { GoogleGenAI } from "@google/genai";
+import prisma from "@/lib/prisma";
+import { requireSession, canAccessDocument } from "@/lib/auth";
+
+export async function GET() {
+  try {
+    const sessionRes = await requireSession();
+    if (sessionRes.error) {
+      return sessionRes.error;
+    }
+    const currentUserId = sessionRes.userId;
+
+    const allDocuments = await prisma.orm.Document.all();
+    const accessibleDocs = allDocuments.filter((d) =>
+      canAccessDocument(d.userId, currentUserId)
+    );
+    const accessibleDocIds = new Set(accessibleDocs.map((d) => d.id));
+    const docMap = new Map(accessibleDocs.map((d) => [d.id, d]));
+
+    const allAnalyses = await prisma.orm.AnalysisResult.all();
+    const matchingAnalyses = allAnalyses.filter((a) =>
+      accessibleDocIds.has(Number(a.documentId))
+    );
+
+    if (matchingAnalyses.length === 0) {
+      return NextResponse.json({
+        success: true,
+        insights: [],
+        message: "No analyzed reports available yet.",
+      });
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json({ success: false, error: "Gemini API key missing." }, { status: 500 });
+    }
+
+    // Compile compact chronological record of reports
+    const reportSummaries = matchingAnalyses.map((a) => {
+      const doc = docMap.get(Number(a.documentId));
+      return {
+        reportId: a.documentId,
+        date: doc?.createdAt,
+        title: doc?.title,
+        summary: a.summary,
+        labMetrics: a.labMetrics,
+        safetyAlerts: a.safetyAlerts,
+      };
+    });
+
+    const ai = new GoogleGenAI({ apiKey });
+
+    const prompt = `
+You are CareClarify Cross-Report Intelligence Assistant.
+Analyze these ${reportSummaries.length} medical reports for a patient across time:
+
+${JSON.stringify(reportSummaries, null, 2)}
+
+Provide up to 4 meaningful, clinically grounded longitudinal observations and proactive talking points.
+Do NOT diagnose disease or prescribe treatment.
+Highlight:
+- Meaningful shifts or stability in lab metrics
+- Follow-ups that should be checked with a doctor
+- Notable recurring safety cautions or patterns
+
+Return ONLY valid JSON matching this schema:
+{
+  "insights": [
+    {
+      "title": "Short descriptive title",
+      "finding": "Plain-English description of the cross-report pattern or observation.",
+      "severity": "info" | "attention" | "concern",
+      "relatedReports": [1, 2],
+      "recommendation": "Practical question or step to discuss with the doctor."
+    }
+  ]
+}
+`;
+
+    const response = await ai.models.generateContent({
+      model: "gemini-3.5-flash",
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+      },
+    });
+
+    let insights = [];
+    try {
+      const parsed = JSON.parse(response.text || "{}");
+      insights = Array.isArray(parsed.insights) ? parsed.insights : [];
+    } catch {
+      insights = [];
+    }
+
+    return NextResponse.json({
+      success: true,
+      insights,
+      reportCount: reportSummaries.length,
+    });
+  } catch (error) {
+    console.error("Insights API error:", error);
+    return NextResponse.json(
+      { success: false, error: "Unable to generate cross-report insights." },
+      { status: 500 }
+    );
+  }
+}

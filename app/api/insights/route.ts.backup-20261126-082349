@@ -1,0 +1,208 @@
+import { NextResponse } from "next/server";
+import { GoogleGenAI } from "@google/genai";
+import prisma from "@/lib/prisma";
+import { requireSession, canAccessDocument } from "@/lib/auth";
+
+export const maxDuration = 90;
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Gemini request timed out")),
+          timeoutMs
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function GET() {
+  try {
+    const sessionRes = await requireSession();
+
+    if (sessionRes.error) return sessionRes.error;
+
+    const currentUserId = sessionRes.userId;
+
+    const allDocuments = await prisma.orm.Document.all();
+    const accessibleDocs = allDocuments.filter((doc) =>
+      canAccessDocument(doc.userId, currentUserId)
+    );
+
+    const accessibleDocIds = new Set(
+      accessibleDocs.map((doc) => doc.id)
+    );
+
+    const docMap = new Map(
+      accessibleDocs.map((doc) => [doc.id, doc])
+    );
+
+    const allAnalyses = await prisma.orm.AnalysisResult.all();
+
+    const matchingAnalyses = allAnalyses.filter((analysis) =>
+      accessibleDocIds.has(Number(analysis.documentId))
+    );
+
+    const reportCount = matchingAnalyses.length;
+
+    if (reportCount < 2) {
+      return NextResponse.json({
+        success: true,
+        insights: [],
+        reportCount,
+        message: "At least two analyzed reports are needed for cross-report insights.",
+      });
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+
+    if (!apiKey) {
+      return NextResponse.json(
+        { success: false, error: "Gemini API key is not configured." },
+        { status: 500 }
+      );
+    }
+
+    const reportSummaries = matchingAnalyses.map((analysis) => {
+      const doc = docMap.get(Number(analysis.documentId));
+
+      return {
+        reportId: analysis.documentId,
+        date: doc?.createdAt,
+        title: doc?.title,
+        summary: analysis.summary,
+        labMetrics: analysis.labMetrics,
+        safetyAlerts: analysis.safetyAlerts,
+      };
+    });
+
+    const ai = new GoogleGenAI({ apiKey });
+
+    const prompt = `
+You are CareClarify's cross-report health information assistant.
+
+Analyze these ${reportSummaries.length} reports belonging to one user:
+
+${JSON.stringify(reportSummaries, null, 2)}
+
+Identify up to 4 useful observations across reports.
+
+Rules:
+- Compare only matching tests with compatible units.
+- Do not infer a trend from a single measurement.
+- Do not diagnose diseases or prescribe treatment.
+- Do not invent missing values, dates, or report IDs.
+- Explain uncertainty clearly.
+- Suggest practical questions to discuss with a doctor.
+
+Return only valid JSON:
+{
+  "insights": [
+    {
+      "title": "Short descriptive title",
+      "finding": "Plain-language observation supported by the reports.",
+      "severity": "info",
+      "relatedReports": [1, 2],
+      "recommendation": "A practical doctor discussion question."
+    }
+  ]
+}
+
+Severity must be info, attention, or concern.
+If there are no reliable cross-report observations, return an empty insights array.
+`;
+
+    const models = [
+      "gemini-3.5-flash-lite",
+      "gemini-3.5-flash",
+      "gemini-3.8-flash",
+    ];
+
+    let parsed: { insights?: unknown[] } | null = null;
+    let lastError: unknown = null;
+
+    for (const model of models) {
+      try {
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: { responseMimeType: "application/json" },
+          }),
+          18000
+        );
+
+        const result = JSON.parse(response.text || "{}");
+
+        if (!result || !Array.isArray(result.insights)) {
+          throw new Error("Gemini returned an invalid insights response.");
+        }
+
+        parsed = result;
+        break;
+      } catch (error) {
+        lastError = error;
+        console.error(`Insights model ${model} failed:`, error);
+      }
+    }
+
+    if (!parsed) {
+      throw lastError || new Error("All Insights models failed.");
+    }
+
+    const validSeverities = ["info", "attention", "concern"];
+
+    const insights = (parsed.insights || [])
+      .filter((item: any) =>
+        item &&
+        typeof item.title === "string" &&
+        typeof item.finding === "string" &&
+        typeof item.recommendation === "string"
+      )
+      .slice(0, 4)
+      .map((item: any) => ({
+        title: item.title,
+        finding: item.finding,
+        recommendation: item.recommendation,
+        severity: validSeverities.includes(item.severity)
+          ? item.severity
+          : "info",
+        relatedReports: Array.isArray(item.relatedReports)
+          ? item.relatedReports.filter((id: unknown) =>
+              accessibleDocIds.has(Number(id))
+            )
+          : [],
+      }));
+
+    return NextResponse.json(
+      {
+        success: true,
+        insights,
+        reportCount,
+      },
+      {
+        headers: { "Cache-Control": "no-store" },
+      }
+    );
+  } catch (error) {
+    console.error("Insights API error:", error);
+
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Unable to generate insights right now. Please try again.",
+      },
+      { status: 502 }
+    );
+  }
+}

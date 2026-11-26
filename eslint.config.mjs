@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "migrations/**", // Generated migration snapshots
+    "prisma/schema.d.ts", // Generated ORM declarations
   ]),
 ]);
 

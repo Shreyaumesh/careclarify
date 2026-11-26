@@ -1,0 +1,90 @@
+import { NextResponse } from "next/server";
+import { promises as fs } from "fs";
+import path from "path";
+import prisma from "@/lib/prisma";
+import { v4 as uuidv4 } from "uuid";
+import { requireSession } from "@/lib/auth";
+
+export async function POST(request: Request) {
+  try {
+    const sessionRes = await requireSession();
+    if (sessionRes.error) {
+      return sessionRes.error;
+    }
+    const userId = sessionRes.userId;
+
+    const formData = await request.formData();
+    const file = formData.get("file");
+    const documentType = (formData.get("documentType") as string) || "lab_report";
+
+    if (!file || !(file instanceof Blob)) {
+      return NextResponse.json(
+        { success: false, error: "File not provided." },
+        { status: 400 }
+      );
+    }
+
+    const originalName = (file as File).name;
+    const mimeType = file.type;
+
+    const allowedTypes = [
+      "application/pdf",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+    ];
+
+    if (!allowedTypes.includes(mimeType)) {
+      return NextResponse.json(
+        { success: false, error: "Unsupported file type." },
+        { status: 400 }
+      );
+    }
+
+    // Maximum upload size: 10 MB
+    if (file.size > 10 * 1024 * 1024) {
+      return NextResponse.json(
+        { success: false, error: "File must be smaller than 10 MB." },
+        { status: 413 }
+      );
+    }
+
+    const buffer = Buffer.from(await file.arrayBuffer());
+    const uniqueId = uuidv4();
+    const ext = path.extname(originalName) || ".dat";
+    const fileName = `${uniqueId}${ext}`;
+
+    // Save outside public directory to secure uploads
+    const uploadDirectory = path.join(process.cwd(), "uploads");
+    await fs.mkdir(uploadDirectory, { recursive: true });
+
+    const uploadPath = path.join(uploadDirectory, fileName);
+    await fs.writeFile(uploadPath, buffer);
+
+    // Also keep a copy in public/uploads during local dev transitions if needed
+    const publicDir = path.join(process.cwd(), "public", "uploads");
+    await fs.mkdir(publicDir, { recursive: true });
+    await fs.writeFile(path.join(publicDir, fileName), buffer);
+
+    // Save document metadata using Prisma 8 ORM
+    const doc = await prisma.orm.Document.create({
+      userId: userId,
+      title: originalName,
+      filePath: fileName,
+      mimeType,
+      extracted: { documentType },
+    });
+
+    return NextResponse.json({
+      success: true,
+      documentId: doc.id,
+      fileUrl: `/api/files/${fileName}`,
+    });
+  } catch (error) {
+    console.error("CareClarify upload error:", error);
+    return NextResponse.json(
+      { success: false, error: "Unable to upload document." },
+      { status: 500 }
+    );
+  }
+}

@@ -1,0 +1,362 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  FileText,
+  Sparkles,
+  ExternalLink,
+  RefreshCw,
+  Upload,
+  Search,
+  FileImage,
+  FileCheck2,
+  FlaskConical,
+  Pill,
+  X,
+} from "lucide-react";
+
+interface Report {
+  id: number;
+  title: string;
+  filePath: string;
+  mimeType: string;
+  createdAt: string;
+}
+
+type FilterType = "All" | "Lab Reports" | "Prescriptions" | "X-rays" | "Other";
+
+function getReportType(report: Report): FilterType {
+  const text = `${report.title} ${report.mimeType}`.toLowerCase();
+
+  if (/x-?ray|radiograph|radiology/.test(text)) return "X-rays";
+  if (/prescription|medication|medicine|tablet/.test(text)) return "Prescriptions";
+  if (/lab|blood|cbc|test report|pathology/.test(text)) return "Lab Reports";
+
+  return "Other";
+}
+
+function getReportIcon(type: FilterType) {
+  if (type === "X-rays") return FileImage;
+  if (type === "Prescriptions") return Pill;
+  if (type === "Lab Reports") return FlaskConical;
+  return FileText;
+}
+
+function formatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Date unavailable";
+
+  return new Intl.DateTimeFormat(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(date);
+}
+
+export default function ReportsPage() {
+  const [reports, setReports] = useState<Report[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [activeFilter, setActiveFilter] = useState<FilterType>("All");
+
+  const loadReports = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError("");
+
+      const response = await fetch("/api/documents", {
+        cache: "no-store",
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Unable to load reports.");
+      }
+
+      setReports(result.documents || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadReports();
+  }, [loadReports]);
+
+  const filters: FilterType[] = [
+    "All",
+    "Lab Reports",
+    "Prescriptions",
+    "X-rays",
+    "Other",
+  ];
+
+  const counts = useMemo(() => {
+    const result: Record<FilterType, number> = {
+      All: reports.length,
+      "Lab Reports": 0,
+      Prescriptions: 0,
+      "X-rays": 0,
+      Other: 0,
+    };
+
+    reports.forEach((report) => {
+      result[getReportType(report)] += 1;
+    });
+
+    return result;
+  }, [reports]);
+
+  const filteredReports = useMemo(() => {
+    const query = search.trim().toLowerCase();
+
+    return reports.filter((report) => {
+      const matchesFilter =
+        activeFilter === "All" || getReportType(report) === activeFilter;
+
+      const matchesSearch =
+        !query ||
+        report.title.toLowerCase().includes(query) ||
+        String(report.id).includes(query) ||
+        report.mimeType.toLowerCase().includes(query);
+
+      return matchesFilter && matchesSearch;
+    });
+  }, [reports, search, activeFilter]);
+
+  return (
+    <main className="reports-page">
+      <section className="reports-hero">
+        <div>
+          <div className="reports-kicker">
+            <FileCheck2 size={15} />
+            YOUR PERSONAL DOCUMENT LIBRARY
+          </div>
+
+          <h1>My Health Reports</h1>
+
+          <p>
+            All your medical records, lab findings and explanations,
+            organised in one place.
+          </p>
+        </div>
+
+        <Link href="/" className="reports-upload-button">
+          <Upload size={17} />
+          Upload a report
+        </Link>
+      </section>
+
+      <section className="reports-overview">
+        <div className="reports-total">
+          <div className="reports-total-icon">
+            <FileText size={21} />
+          </div>
+          <div>
+            <strong>{reports.length}</strong>
+            <span>Saved documents</span>
+          </div>
+        </div>
+
+        <div className="reports-overview-note">
+          <ShieldIcon />
+          <span>Your original documents remain connected to their explanations.</span>
+        </div>
+      </section>
+
+      <section className="reports-library">
+        <div className="reports-library-heading">
+          <div>
+            <h2>Your document library</h2>
+            <p>Find and revisit your uploaded medical records.</p>
+          </div>
+
+          <button
+            type="button"
+            onClick={loadReports}
+            disabled={loading}
+            className="reports-refresh-button"
+          >
+            <RefreshCw
+              size={15}
+              className={loading ? "animate-spin" : ""}
+            />
+            Refresh
+          </button>
+        </div>
+
+        <div className="reports-toolbar">
+          <div className="reports-search">
+            <Search size={18} />
+            <input
+              type="search"
+              placeholder="Search reports by name or ID..."
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              aria-label="Search medical reports"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                aria-label="Clear search"
+              >
+                <X size={16} />
+              </button>
+            )}
+          </div>
+
+          <div className="reports-filters" aria-label="Filter reports">
+            {filters.map((filter) => (
+              <button
+                type="button"
+                key={filter}
+                onClick={() => setActiveFilter(filter)}
+                className={activeFilter === filter ? "active" : ""}
+                aria-pressed={activeFilter === filter}
+              >
+                {filter}
+                <span>{counts[filter]}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {loading && (
+          <div className="reports-state">
+            <div className="reports-spinner" />
+            <h3>Loading your health records</h3>
+            <p>Getting your saved medical documents...</p>
+          </div>
+        )}
+
+        {!loading && error && (
+          <div className="reports-state reports-error">
+            <h3>We couldn't load your reports</h3>
+            <p>{error}</p>
+            <button type="button" onClick={loadReports}>
+              <RefreshCw size={15} />
+              Try again
+            </button>
+          </div>
+        )}
+
+        {!loading && !error && reports.length === 0 && (
+          <div className="reports-state">
+            <div className="reports-empty-icon">
+              <FileText size={30} />
+            </div>
+            <h3>Your health library starts here</h3>
+            <p>
+              Upload a lab report, prescription or medical scan.
+              Your documents and their explanations will be kept together.
+            </p>
+            <Link href="/" className="reports-upload-button">
+              <Upload size={16} />
+              Upload your first report
+            </Link>
+          </div>
+        )}
+
+        {!loading && !error && reports.length > 0 && filteredReports.length === 0 && (
+          <div className="reports-state">
+            <div className="reports-empty-icon">
+              <Search size={28} />
+            </div>
+            <h3>No matching reports found</h3>
+            <p>Try another search term or choose a different category.</p>
+            <button
+              type="button"
+              className="reports-clear-button"
+              onClick={() => {
+                setSearch("");
+                setActiveFilter("All");
+              }}
+            >
+              Clear filters
+            </button>
+          </div>
+        )}
+
+        {!loading && !error && filteredReports.length > 0 && (
+          <>
+            <div className="reports-results-label">
+              Showing <strong>{filteredReports.length}</strong> of{" "}
+              <strong>{reports.length}</strong> documents
+            </div>
+
+            <div className="reports-list">
+              {filteredReports.map((report) => {
+                const cleanPath = report.filePath
+                  ? report.filePath.replace(/^(\/)?uploads\//, "")
+                  : "";
+
+                const secureDownloadUrl = `/api/files/${cleanPath}`;
+                const type = getReportType(report);
+                const Icon = getReportIcon(type);
+
+                return (
+                  <article className="report-item" key={report.id}>
+                    <div className="report-item-main">
+                      <div className={`report-file-icon report-icon-${type.toLowerCase().replace(/\s+/g, "-")}`}>
+                        <Icon size={22} />
+                      </div>
+
+                      <div className="report-item-details">
+                        <h3 title={report.title}>{report.title}</h3>
+
+                        <div className="report-item-meta">
+                          <span>{type === "All" ? "Medical document" : type}</span>
+                          <i />
+                          <span>Uploaded {formatDate(report.createdAt)}</span>
+                          <i />
+                          <span>Report #{report.id}</span>
+                        </div>
+
+                        <span className="report-mime">{report.mimeType}</span>
+                      </div>
+                    </div>
+
+                    <div className="report-item-actions">
+                      <Link
+                        href={`/dashboard/reports/${report.id}`}
+                        className="report-explanation-button"
+                      >
+                        <Sparkles size={15} />
+                        View explanation
+                      </Link>
+
+                      <a
+                        href={secureDownloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="report-original-button"
+                      >
+                        Original file
+                        <ExternalLink size={14} />
+                      </a>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </section>
+
+      <p className="reports-disclaimer">
+        CareClarify helps organise and explain information in your uploaded
+        records. It does not replace professional medical advice.
+      </p>
+    </main>
+  );
+}
+
+function ShieldIcon() {
+  return <FileCheck2 size={18} />;
+}
